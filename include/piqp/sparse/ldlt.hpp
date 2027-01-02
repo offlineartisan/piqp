@@ -31,11 +31,18 @@ struct LDLt
     Vec<T> D;      // diagonal matrix D
     Vec<T> D_inv;  // inverse of D
 
+    // Precomputed supernode-compressed row segments of L (ascending column order)
+    Vec<I> row_seg_ptr;   // segment offsets per row [n+1]
+    Vec<I> row_seg_col;   // starting column of each segment
+    Vec<I> row_seg_len;   // number of consecutive supernode columns in segment
+    Vec<I> snode_starts;  // supernode start indices for lsolve/ltsolve
+
     // working variables used in numerical factorization
     struct {
         Vec<I> flag;
         Vec<I> pattern;
         Vec<T> y;
+        Vec<T> y_gather;
     } work;
 
     void factorize_symbolic_upper_triangular(const SparseMat<T, I>& A);

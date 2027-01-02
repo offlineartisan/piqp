@@ -150,13 +150,96 @@ void KKT<T, I, Mode, Ordering>::solve(const Data<T, I>& data, const Vec<T>& rhs_
     }
 }
 
+namespace detail
+{
+
+template<typename T, typename I>
+inline void eval_dual_spmv_csc(const SparseMat<T, I>& MT, const T& alpha_n, const T& alpha_t,
+                               const Vec<T>& xn, const Vec<T>& xt, Vec<T>& zn, Vec<T>& zt)
+{
+    const isize ncols = MT.outerSize();
+    const isize nrows = MT.innerSize();
+    const I* outer = MT.outerIndexPtr();
+    const I* inner = MT.innerIndexPtr();
+    const T* vals = MT.valuePtr();
+    const T* xn_ptr = xn.data();
+    const T* xt_ptr = xt.data();
+    T* zn_ptr = zn.data();
+    T* zt_ptr = zt.data();
+
+    for (isize i = 0; i < nrows; i++)
+    {
+        zt_ptr[i] = T(0);
+    }
+
+    for (isize j = 0; j < ncols; j++)
+    {
+        const isize p_start = outer[j];
+        const isize p_end = outer[j + 1];
+        const T scaled_xt = alpha_t * xt_ptr[j];
+        T dot = T(0);
+        if (scaled_xt != T(0))
+        {
+            for (isize p = p_start; p < p_end; p++)
+            {
+                const isize row = inner[p];
+                const T val = vals[p];
+                dot += val * xn_ptr[row];
+                zt_ptr[row] += scaled_xt * val;
+            }
+        }
+        else
+        {
+            for (isize p = p_start; p < p_end; p++)
+            {
+                dot += vals[p] * xn_ptr[inner[p]];
+            }
+        }
+        zn_ptr[j] = alpha_n * dot;
+    }
+}
+
+} // namespace detail
+
 template<typename T, typename I, int Mode, typename Ordering>
 void KKT<T, I, Mode, Ordering>::eval_P_x(const Data<T, I>& data, const T& alpha, const Vec<T>& x, Vec<T>& z)
 {
     PIQP_TRACY_ZoneScopedN("piqp::KKT::eval_P_x");
 
-    z.noalias() = alpha * data.P_utri * x;
-    z.noalias() += alpha * data.P_utri.transpose().template triangularView<Eigen::StrictlyLower>() * x;
+    const isize n = data.P_utri.outerSize();
+    const I* outer = data.P_utri.outerIndexPtr();
+    const I* inner = data.P_utri.innerIndexPtr();
+    const T* vals = data.P_utri.valuePtr();
+    const T* x_ptr = x.data();
+    T* z_ptr = z.data();
+
+    for (isize i = 0; i < n; i++)
+    {
+        z_ptr[i] = T(0);
+    }
+
+    for (isize j = 0; j < n; j++)
+    {
+        const isize p_start = outer[j];
+        const isize p_end = outer[j + 1];
+        const T axj = alpha * x_ptr[j];
+        T dot = T(0);
+        for (isize p = p_start; p < p_end; p++)
+        {
+            const isize i = inner[p];
+            const T val = vals[p];
+            if (i < j)
+            {
+                z_ptr[i] += val * axj;
+                dot += val * x_ptr[i];
+            }
+            else if (i == j)
+            {
+                z_ptr[j] += val * axj;
+            }
+        }
+        z_ptr[j] += alpha * dot;
+    }
 }
 
 template<typename T, typename I, int Mode, typename Ordering>
@@ -164,8 +247,7 @@ void KKT<T, I, Mode, Ordering>::eval_A_xn_and_AT_xt(const Data<T, I>& data, cons
 {
     PIQP_TRACY_ZoneScopedN("piqp::KKT::eval_A_xn_and_AT_xt");
 
-    zn.noalias() = alpha_n * data.AT.transpose() * xn;
-    zt.noalias() = alpha_t * data.AT * xt;
+    detail::eval_dual_spmv_csc(data.AT, alpha_n, alpha_t, xn, xt, zn, zt);
 }
 
 template<typename T, typename I, int Mode, typename Ordering>
@@ -173,8 +255,7 @@ void KKT<T, I, Mode, Ordering>::eval_G_xn_and_GT_xt(const Data<T, I>& data, cons
 {
     PIQP_TRACY_ZoneScopedN("piqp::KKT::eval_G_xn_and_GT_xt");
 
-    zn.noalias() = alpha_n * data.GT.transpose() * xn;
-    zt.noalias() = alpha_t * data.GT * xt;
+    detail::eval_dual_spmv_csc(data.GT, alpha_n, alpha_t, xn, xt, zn, zt);
 }
 
 template<typename T, typename I, int Mode, typename Ordering>

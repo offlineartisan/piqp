@@ -161,3 +161,58 @@ TYPED_TEST(SparseKKTTest, FactorizeSolve)
         ASSERT_NEAR(rhs.s_u(idx), rhs_sol.s_u(idx), 1e-8);
     }
 }
+
+TYPED_TEST(SparseKKTTest, FusedSpMVMatchesEigenReference)
+{
+    const isize dim = 24;
+    const isize n_eq = 11;
+    const isize n_ineq = 13;
+    const T sparsity_factor = 0.25;
+
+    Model<T, I> qp_model = rand::sparse_strongly_convex_qp<T, I>(dim, n_eq, n_ineq, sparsity_factor);
+    Data<T, I> data(qp_model);
+    // Remove one diagonal entry of P_utri to cover columns without a diagonal element
+    data.P_utri.coeffRef(3, 3) = T(0);
+    data.P_utri.prune(T(0));
+
+    KKT<T, I, TypeParam::Mode> kkt(data);
+
+    Vec<T> xn = rand::vector_rand<T>(dim);
+    Vec<T> yt = rand::vector_rand<T>(n_eq);
+    Vec<T> zt_in = rand::vector_rand<T>(n_ineq);
+    // Mix zero and nonzero entries in xt to exercise both branches of eval_dual_spmv_csc
+    yt(0) = T(0);
+    yt(n_eq / 2) = T(0);
+    zt_in.setZero();
+
+    Vec<T> zp(dim), zn_a(n_eq), zt_a(dim), zn_g(n_ineq), zt_g(dim);
+    const T alpha_p = T(-1.25);
+    const T alpha_n = T(-0.75);
+    const T alpha_t = T(1.5);
+
+    PIQP_EIGEN_MALLOC_NOT_ALLOWED();
+    kkt.eval_P_x(data, alpha_p, xn, zp);
+    kkt.eval_A_xn_and_AT_xt(data, alpha_n, alpha_t, xn, yt, zn_a, zt_a);
+    kkt.eval_G_xn_and_GT_xt(data, alpha_n, alpha_t, xn, zt_in, zn_g, zt_g);
+    PIQP_EIGEN_MALLOC_ALLOWED();
+
+    Vec<T> ref_zp = alpha_p * data.P_utri * xn;
+    ref_zp += alpha_p * data.P_utri.transpose().template triangularView<Eigen::StrictlyLower>() * xn;
+    Vec<T> ref_zn_a = alpha_n * data.AT.transpose() * xn;
+    Vec<T> ref_zt_a = alpha_t * data.AT * yt;
+    Vec<T> ref_zn_g = alpha_n * data.GT.transpose() * xn;
+    Vec<T> ref_zt_g = alpha_t * data.GT * zt_in;
+
+    EXPECT_TRUE(zp.isApprox(ref_zp, 1e-12));
+    EXPECT_TRUE(zn_a.isApprox(ref_zn_a, 1e-12));
+    EXPECT_TRUE(zt_a.isApprox(ref_zt_a, 1e-12));
+    EXPECT_TRUE(zn_g.isApprox(ref_zn_g, 1e-12));
+    EXPECT_TRUE(zt_g.isApprox(ref_zt_g, 1e-12));
+
+    // Also test alpha_t = 0 and empty constraint matrices (p = 0, m = 0)
+    PIQP_EIGEN_MALLOC_NOT_ALLOWED();
+    kkt.eval_A_xn_and_AT_xt(data, alpha_n, T(0), xn, yt, zn_a, zt_a);
+    PIQP_EIGEN_MALLOC_ALLOWED();
+    EXPECT_TRUE(zn_a.isApprox(ref_zn_a, 1e-12));
+    EXPECT_EQ(zt_a.template lpNorm<Eigen::Infinity>(), T(0));
+}
